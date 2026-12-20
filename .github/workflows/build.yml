@@ -1,13 +1,16 @@
 name: Build AI Live Caption APK
+
 on:
   workflow_dispatch:
   push:
     branches:
       - main
+
 jobs:
   build:
     runs-on: ubuntu-latest
-   steps:
+
+    steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
@@ -16,17 +19,22 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+
       - name: Check Android Manifest XML
         run: |
           python3 -c "import xml.etree.ElementTree as ET; ET.parse('app/src/main/AndroidManifest.xml'); print('MANIFEST XML VALID')"
+
       - name: Build Debug APK
         run: gradle assembleDebug
-     - name: Upload APK
+
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: AI-Live-Caption-APK
           path: app/build/outputs/apk/debug/*.apk
+          
