@@ -1,7 +1,10 @@
 
 package com.ailivecaption
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -20,112 +23,48 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         setContent {
-            LiveCaptionApp()
-        }
-    }
-}
-
-@Composable
-fun LiveCaptionApp() {
-    var isRunning by remember {
-        mutableStateOf(false)
-    }
-
-    Surface(
-        modifier = Modifier.fillMaxSize(),
-        color = Color(0xFF10131B)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Spacer(modifier = Modifier.height(35.dp))
-
-            Text(
-                text = "AI LIVE CAPTION",
-                color = Color.White,
-                fontSize = 27.sp
-            )
-
-            Text(
-                text = "Multilingual AI Translator",
-                color = Color.LightGray,
-                fontSize = 14.sp
-            )
-
-            Spacer(modifier = Modifier.height(45.dp))
-
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = Color(0xFF202737)
-                )
-            ) {
+            MaterialTheme {
                 Column(
-                    modifier = Modifier.padding(20.dp)
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0xFF101820))
+                        .padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
                 ) {
                     Text(
-                        text = "LIVE SUBTITLE",
-                        color = Color(0xFF62D9B5),
-                        fontSize = 14.sp
-                    )
-
-                    Spacer(modifier = Modifier.height(20.dp))
-
-                    Text(
-                        text = if (isRunning)
-                            "Menunggu audio video..."
-                        else
-                            "Subtitle akan muncul di sini",
+                        "AI LIVE CAPTION",
                         color = Color.White,
-                        fontSize = 19.sp
+                        fontSize = 25.sp
                     )
 
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(Modifier.height(20.dp))
 
                     Text(
-                        text = "Terjemahan Bahasa Indonesia",
-                        color = Color.LightGray,
-                        fontSize = 14.sp
+                        "Aktifkan izin agar subtitle dapat tampil di atas aplikasi lain.",
+                        color = Color.LightGray
+                    )
+
+                    Spacer(Modifier.height(20.dp))
+
+                    Button(onClick = {
+                        val intent = Intent(
+                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:$packageName")
+                        )
+                        startActivity(intent)
+                    }) {
+                        Text("AKTIFKAN IZIN OVERLAY")
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+
+                    Text(
+                        "Setelah izin diberikan, kembali ke aplikasi.",
+                        color = Color.Gray
                     )
                 }
             }
-
-            Spacer(modifier = Modifier.height(35.dp))
-
-            Button(
-                onClick = {
-                    isRunning = !isRunning
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(55.dp),
-                shape = RoundedCornerShape(15.dp)
-            ) {
-                Text(
-                    text = if (isRunning)
-                        "BERHENTI"
-                    else
-                        "MULAI LIVE CAPTION"
-                )
-            }
-
-            Spacer(modifier = Modifier.height(25.dp))
-
-            Text(
-                text = "AI Engine: Whisper Local",
-                color = Color.LightGray,
-                fontSize = 13.sp
-            )
-
-            Text(
-                text = "Translation: Offline AI",
-                color = Color.LightGray,
-                fontSize = 13.sp
-            )
         }
     }
 }
