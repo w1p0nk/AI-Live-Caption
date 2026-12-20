@@ -1,3 +1,4 @@
+
 package com.ailivecaption
 
 import android.app.*
@@ -13,20 +14,38 @@ import android.os.*
 import android.view.Gravity
 import android.view.WindowManager
 import android.widget.TextView
+import com.google.mlkit.nl.translate.TranslateLanguage
+import com.google.mlkit.nl.translate.Translation
+import com.google.mlkit.nl.translate.Translator
+import com.google.mlkit.nl.translate.TranslatorOptions
+import com.google.mlkit.common.model.DownloadConditions
+import org.json.JSONObject
+import org.vosk.Model
+import org.vosk.Recognizer
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.Executors
+import java.util.zip.ZipInputStream
 import kotlin.concurrent.thread
 
 class CaptionOverlayService : Service() {
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val translationExecutor = Executors.newSingleThreadExecutor()
 
     private var windowManager: WindowManager? = null
     private var captionView: TextView? = null
     private var projection: MediaProjection? = null
     private var audioRecord: AudioRecord? = null
     private var captureThread: Thread? = null
-    private var capturing = false
+    private var voskModel: Model? = null
+    private var translator: Translator? = null
 
-    override fun onCreate() {
-        super.onCreate()
-    }
+    @Volatile private var capturing = false
+    @Volatile private var latestChinese = ""
+    @Volatile private var latestIndonesian = ""
 
     override fun onStartCommand(
         intent: Intent?,
@@ -49,7 +68,7 @@ class CaptionOverlayService : Service() {
 
         val notification = Notification.Builder(this, channelId)
             .setContentTitle("AI Live Caption aktif")
-            .setContentText("Menangkap audio internal")
+            .setContentText("Mandarin ke Bahasa Indonesia")
             .setSmallIcon(android.R.drawable.ic_menu_view)
             .build()
 
@@ -64,7 +83,7 @@ class CaptionOverlayService : Service() {
             startForeground(1, notification)
         }
 
-        showOverlay("Menyiapkan audio internal...")
+        showOverlay("Menghubungkan audio...")
 
         val resultCode = intent?.getIntExtra("resultCode", 0) ?: 0
 
@@ -101,9 +120,139 @@ class CaptionOverlayService : Service() {
                         stopSelf()
                     }
                 },
-                Handler(Looper.getMainLooper())
+                mainHandler
             )
 
+            updateOverlay("Mengunduh mesin Mandarin...")
+
+            thread {
+                try {
+                    val modelDirectory = File(
+                        filesDir,
+                        "vosk-model-small-cn-0.22"
+                    )
+
+                    if (!File(modelDirectory, "conf/model.conf").exists()) {
+                        downloadAndExtractModel(modelDirectory)
+                    }
+
+                    voskModel = Model(modelDirectory.absolutePath)
+
+                    mainHandler.post {
+                        initializeTranslator(mediaProjection)
+                    }
+
+                } catch (e: Exception) {
+                    updateOverlay(
+                        "Gagal menyiapkan model: ${e.message}"
+                    )
+                    stopSelf()
+                }
+            }
+
+        } catch (e: Exception) {
+            updateOverlay("Gagal memulai audio: ${e.message}")
+            stopSelf()
+        }
+    }
+
+    private fun downloadAndExtractModel(destination: File) {
+        val zipFile = File(filesDir, "vosk-cn.zip")
+        val url = URL(
+            "https://alphacephei.com/vosk/models/vosk-model-small-cn-0.22.zip"
+        )
+
+        val connection = url.openConnection() as HttpURLConnection
+        connection.connectTimeout = 30000
+        connection.readTimeout = 60000
+        connection.instanceFollowRedirects = true
+
+        try {
+            connection.connect()
+
+            if (connection.responseCode !in 200..299) {
+                throw Exception("Download model gagal: ${connection.responseCode}")
+            }
+
+            connection.inputStream.use { input ->
+                FileOutputStream(zipFile).use { output ->
+                    input.copyTo(output)
+                }
+            }
+
+            val extractionDirectory = File(filesDir, "vosk-extract")
+            extractionDirectory.deleteRecursively()
+            extractionDirectory.mkdirs()
+
+            ZipInputStream(zipFile.inputStream().buffered()).use { zip ->
+                var entry = zip.nextEntry
+
+                while (entry != null) {
+                    val outputFile = File(extractionDirectory, entry.name)
+                    val root = extractionDirectory.canonicalPath + File.separator
+
+                    if (!outputFile.canonicalPath.startsWith(root)) {
+                        throw Exception("Arsip model tidak aman")
+                    }
+
+                    if (entry.isDirectory) {
+                        outputFile.mkdirs()
+                    } else {
+                        outputFile.parentFile?.mkdirs()
+                        FileOutputStream(outputFile).use { output ->
+                            zip.copyTo(output)
+                        }
+                    }
+
+                    zip.closeEntry()
+                    entry = zip.nextEntry
+                }
+            }
+
+            val modelFolder = extractionDirectory.walkTopDown()
+                .firstOrNull {
+                    it.isDirectory &&
+                        File(it, "conf/model.conf").exists()
+                } ?: throw Exception("Folder model tidak ditemukan")
+
+            destination.deleteRecursively()
+            modelFolder.copyRecursively(destination, overwrite = true)
+
+            zipFile.delete()
+            extractionDirectory.deleteRecursively()
+
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun initializeTranslator(
+        mediaProjection: MediaProjection
+    ) {
+        updateOverlay("Menyiapkan penerjemah Indonesia...")
+
+        val options = TranslatorOptions.Builder()
+            .setSourceLanguage(TranslateLanguage.CHINESE)
+            .setTargetLanguage(TranslateLanguage.INDONESIAN)
+            .build()
+
+        translator = Translation.getClient(options)
+
+        translator?.downloadModelIfNeeded(
+            DownloadConditions.Builder().build()
+        )?.addOnSuccessListener {
+            updateOverlay("Siap! Menunggu suara Mandarin...")
+            setupAudioRecorder(mediaProjection)
+        }?.addOnFailureListener { error ->
+            updateOverlay("Gagal mengunduh bahasa: ${error.message}")
+            stopSelf()
+        }
+    }
+
+    private fun setupAudioRecorder(
+        mediaProjection: MediaProjection
+    ) {
+        try {
             val config = AudioPlaybackCaptureConfiguration.Builder(
                 mediaProjection
             )
@@ -124,9 +273,7 @@ class CaptionOverlayService : Service() {
             )
 
             if (bufferSize <= 0) {
-                updateOverlay("Format audio tidak didukung.")
-                stopSelf()
-                return
+                throw Exception("Format audio tidak didukung")
             }
 
             audioRecord = AudioRecord.Builder()
@@ -136,19 +283,29 @@ class CaptionOverlayService : Service() {
                 .build()
 
             if (audioRecord?.state != AudioRecord.STATE_INITIALIZED) {
-                updateOverlay("AudioRecord gagal diinisialisasi.")
-                stopSelf()
-                return
+                throw Exception("AudioRecord gagal diinisialisasi")
             }
 
             audioRecord?.startRecording()
             capturing = true
 
-            updateOverlay("MENANGKAP AUDIO INTERNAL")
-
             captureThread = thread {
+                processAudio(bufferSize)
+            }
+
+        } catch (e: Exception) {
+            updateOverlay("Gagal menangkap audio: ${e.message}")
+            stopSelf()
+        }
+    }
+
+    private fun processAudio(bufferSize: Int) {
+        val model = voskModel ?: return
+
+        try {
+            Recognizer(model, 16000f).use { recognizer ->
+
                 val buffer = ShortArray(bufferSize)
-                var lastUpdate = 0L
 
                 while (capturing) {
                     val count = audioRecord?.read(
@@ -158,26 +315,73 @@ class CaptionOverlayService : Service() {
                     ) ?: -1
 
                     if (count > 0) {
-                        val now = System.currentTimeMillis()
+                        if (recognizer.acceptWaveForm(buffer, count)) {
+                            val result = recognizer.result
+                            val text = JSONObject(result)
+                                .optString("text", "")
 
-                        if (now - lastUpdate > 3000) {
-                            android.util.Log.d(
-                                "AI_LIVE_CAPTION",
-                                "Audio diterima: $count sampel"
-                            )
-                            lastUpdate = now
+                            if (text.isNotBlank()) {
+                                handleChineseText(text)
+                            }
+                        } else {
+                            val partial = JSONObject(
+                                recognizer.partialResult
+                            ).optString("partial", "")
+
+                            if (partial.isNotBlank()) {
+                                latestChinese = partial
+                                updateOverlay(
+                                    "中文: $partial\nIndonesia: ..."
+                                )
+                            }
                         }
                     }
                 }
-            }
 
+                val finalText = JSONObject(
+                    recognizer.finalResult
+                ).optString("text", "")
+
+                if (finalText.isNotBlank()) {
+                    handleChineseText(finalText)
+                }
+            }
         } catch (e: Exception) {
-            updateOverlay("Gagal menangkap audio: ${e.message}")
-            stopSelf()
+            updateOverlay("Kesalahan pengenalan: ${e.message}")
+        }
+    }
+
+    private fun handleChineseText(chinese: String) {
+        latestChinese = chinese
+        latestIndonesian = ""
+
+        updateOverlay(
+            "中文: $chinese\nIndonesia: Menerjemahkan..."
+        )
+
+        translationExecutor.execute {
+            translator?.translate(chinese)
+                ?.addOnSuccessListener { translated ->
+                    latestIndonesian = translated
+
+                    updateOverlay(
+                        "中文: $chinese\nIndonesia: $translated"
+                    )
+                }
+                ?.addOnFailureListener { error ->
+                    updateOverlay(
+                        "中文: $chinese\nTerjemahan gagal: ${error.message}"
+                    )
+                }
         }
     }
 
     private fun showOverlay(message: String) {
+        if (captionView != null) {
+            updateOverlay(message)
+            return
+        }
+
         windowManager =
             getSystemService(Context.WINDOW_SERVICE) as WindowManager
 
@@ -185,8 +389,8 @@ class CaptionOverlayService : Service() {
             text = "AI LIVE CAPTION\n$message"
             textSize = 16f
             setTextColor(Color.WHITE)
-            setBackgroundColor(Color.argb(220, 25, 35, 50))
-            setPadding(24, 16, 24, 16)
+            setBackgroundColor(Color.argb(230, 20, 30, 45))
+            setPadding(24, 18, 24, 18)
             gravity = Gravity.CENTER
         }
 
@@ -206,7 +410,7 @@ class CaptionOverlayService : Service() {
     }
 
     private fun updateOverlay(message: String) {
-        Handler(Looper.getMainLooper()).post {
+        mainHandler.post {
             captionView?.text = "AI LIVE CAPTION\n$message"
         }
     }
@@ -221,7 +425,6 @@ class CaptionOverlayService : Service() {
 
         audioRecord?.release()
         audioRecord = null
-
         captureThread = null
     }
 
@@ -231,8 +434,19 @@ class CaptionOverlayService : Service() {
         projection?.stop()
         projection = null
 
+        translator?.close()
+        translator = null
+
+        voskModel?.close()
+        voskModel = null
+
+        translationExecutor.shutdown()
+
         captionView?.let {
-            windowManager?.removeView(it)
+            try {
+                windowManager?.removeView(it)
+            } catch (_: Exception) {
+            }
         }
 
         captionView = null
