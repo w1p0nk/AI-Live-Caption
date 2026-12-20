@@ -25,9 +25,20 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '8.9'
-      - name: Build Debug APK
-        run: gradle assembleDebug --stacktrace --info
+      - name: Check Android Manifest XML
+  run: |
+    python3 - <<'PY'
+    import xml.etree.ElementTree as ET
+    try:
+        ET.parse("app/src/main/AndroidManifest.xml")
+        print("MANIFEST XML VALID")
+    except ET.ParseError as e:
+        print("MANIFEST XML ERROR:", e)
+        raise
+    PY
 
+- name: Build Debug APK
+  run: gradle assembleDebug
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
