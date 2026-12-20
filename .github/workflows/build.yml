@@ -22,23 +22,17 @@ jobs:
           java-version: '17'
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v6
+        uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - name: Check Android Manifest XML
-  run: |
-    python3 - <<'PY'
-    import xml.etree.ElementTree as ET
-    try:
-        ET.parse("app/src/main/AndroidManifest.xml")
-        print("MANIFEST XML VALID")
-    except ET.ParseError as e:
-        print("MANIFEST XML ERROR:", e)
-        raise
-    PY
 
-- name: Build Debug APK
-  run: gradle assembleDebug
+      - name: Check Android Manifest XML
+        run: |
+          python3 -c "import xml.etree.ElementTree as ET; ET.parse('app/src/main/AndroidManifest.xml'); print('MANIFEST XML VALID')"
+
+      - name: Build Debug APK
+        run: gradle assembleDebug
+
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
