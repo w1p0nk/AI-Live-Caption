@@ -9,7 +9,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -19,6 +18,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 class MainActivity : ComponentActivity() {
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -35,33 +35,47 @@ class MainActivity : ComponentActivity() {
                     Text(
                         "AI LIVE CAPTION",
                         color = Color.White,
-                        fontSize = 25.sp
+                        fontSize = 26.sp
                     )
 
-                    Spacer(Modifier.height(20.dp))
-
-                    Text(
-                        "Aktifkan izin agar subtitle dapat tampil di atas aplikasi lain.",
-                        color = Color.LightGray
-                    )
-
-                    Spacer(Modifier.height(20.dp))
+                    Spacer(Modifier.height(24.dp))
 
                     Button(onClick = {
-                        val intent = Intent(
-                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                            Uri.parse("package:$packageName")
-                        )
-                        startActivity(intent)
+                        if (!Settings.canDrawOverlays(this@MainActivity)) {
+                            val intent = Intent(
+                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.parse("package:$packageName")
+                            )
+                            startActivity(intent)
+                        } else {
+                            val serviceIntent = Intent(
+                                this@MainActivity,
+                                CaptionOverlayService::class.java
+                            )
+                            startForegroundService(serviceIntent)
+                        }
                     }) {
-                        Text("AKTIFKAN IZIN OVERLAY")
+                        Text("MULAI OVERLAY")
                     }
 
                     Spacer(Modifier.height(12.dp))
 
+                    Button(onClick = {
+                        stopService(
+                            Intent(
+                                this@MainActivity,
+                                CaptionOverlayService::class.java
+                            )
+                        )
+                    }) {
+                        Text("HENTIKAN OVERLAY")
+                    }
+
+                    Spacer(Modifier.height(20.dp))
+
                     Text(
-                        "Setelah izin diberikan, kembali ke aplikasi.",
-                        color = Color.Gray
+                        "Aktifkan izin tampil di atas aplikasi lain jika diminta.",
+                        color = Color.LightGray
                     )
                 }
             }
