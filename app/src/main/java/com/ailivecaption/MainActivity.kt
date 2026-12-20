@@ -1,7 +1,7 @@
-
 package com.ailivecaption
 
 import android.content.Intent
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
@@ -18,6 +18,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 class MainActivity : ComponentActivity() {
+
+    private val projectionRequest = 1001
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -48,11 +50,14 @@ class MainActivity : ComponentActivity() {
                             )
                             startActivity(intent)
                         } else {
-                            val serviceIntent = Intent(
-                                this@MainActivity,
-                                CaptionOverlayService::class.java
+                            val manager = getSystemService(
+                                MEDIA_PROJECTION_SERVICE
+                            ) as MediaProjectionManager
+
+                            startActivityForResult(
+                                manager.createScreenCaptureIntent(),
+                                projectionRequest
                             )
-                            startForegroundService(serviceIntent)
                         }
                     }) {
                         Text("MULAI OVERLAY")
@@ -74,11 +79,35 @@ class MainActivity : ComponentActivity() {
                     Spacer(Modifier.height(20.dp))
 
                     Text(
-                        "Aktifkan izin tampil di atas aplikasi lain jika diminta.",
+                        "Izinkan penangkapan audio internal jika diminta.",
                         color = Color.LightGray
                     )
                 }
             }
+        }
+    }
+
+    @Deprecated("Deprecated in Android API")
+    override fun onActivityResult(
+        requestCode: Int,
+        resultCode: Int,
+        data: Intent?
+    ) {
+        super.onActivityResult(requestCode, resultCode, data)
+
+        if (requestCode == projectionRequest &&
+            resultCode == RESULT_OK &&
+            data != null
+        ) {
+            val serviceIntent = Intent(
+                this,
+                CaptionOverlayService::class.java
+            ).apply {
+                putExtra("resultCode", resultCode)
+                putExtra("projectionData", data)
+            }
+
+            startForegroundService(serviceIntent)
         }
     }
 }
