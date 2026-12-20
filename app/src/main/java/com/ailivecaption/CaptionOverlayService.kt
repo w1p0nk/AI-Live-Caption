@@ -12,6 +12,7 @@ import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.*
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.WindowManager
 import android.widget.TextView
 import com.google.mlkit.nl.translate.TranslateLanguage
@@ -26,14 +27,12 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
-import java.util.concurrent.Executors
 import java.util.zip.ZipInputStream
 import kotlin.concurrent.thread
 
 class CaptionOverlayService : Service() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val translationExecutor = Executors.newSingleThreadExecutor()
 
     private var windowManager: WindowManager? = null
     private var captionView: TextView? = null
@@ -45,7 +44,16 @@ class CaptionOverlayService : Service() {
 
     @Volatile private var capturing = false
     @Volatile private var latestChinese = ""
-    @Volatile private var latestIndonesian = ""
+
+    private var latestIndonesian = ""
+    private var translatedForChinese = ""
+
+    // Antrean penerjemahan: hanya satu proses aktif.
+    private var translationInProgress = false
+    private var pendingTranslation = ""
+
+    // Partial translation debounce.
+    private var partialTranslationRunnable: Runnable? = null
 
     override fun onStartCommand(
         intent: Intent?,
@@ -123,7 +131,7 @@ class CaptionOverlayService : Service() {
                 mainHandler
             )
 
-            updateOverlay("Mengunduh mesin Mandarin...")
+            updateOverlay("Menyiapkan mesin Mandarin...")
 
             thread {
                 try {
@@ -143,9 +151,7 @@ class CaptionOverlayService : Service() {
                     }
 
                 } catch (e: Exception) {
-                    updateOverlay(
-                        "Gagal menyiapkan model: ${e.message}"
-                    )
+                    updateOverlay("Gagal menyiapkan model: ${e.message}")
                     stopSelf()
                 }
             }
@@ -158,6 +164,7 @@ class CaptionOverlayService : Service() {
 
     private fun downloadAndExtractModel(destination: File) {
         val zipFile = File(filesDir, "vosk-cn.zip")
+
         val url = URL(
             "https://alphacephei.com/vosk/models/vosk-model-small-cn-0.22.zip"
         )
@@ -171,7 +178,9 @@ class CaptionOverlayService : Service() {
             connection.connect()
 
             if (connection.responseCode !in 200..299) {
-                throw Exception("Download model gagal: ${connection.responseCode}")
+                throw Exception(
+                    "Download model gagal: ${connection.responseCode}"
+                )
             }
 
             connection.inputStream.use { input ->
@@ -189,7 +198,8 @@ class CaptionOverlayService : Service() {
 
                 while (entry != null) {
                     val outputFile = File(extractionDirectory, entry.name)
-                    val root = extractionDirectory.canonicalPath + File.separator
+                    val root = extractionDirectory.canonicalPath +
+                        File.separator
 
                     if (!outputFile.canonicalPath.startsWith(root)) {
                         throw Exception("Arsip model tidak aman")
@@ -199,6 +209,7 @@ class CaptionOverlayService : Service() {
                         outputFile.mkdirs()
                     } else {
                         outputFile.parentFile?.mkdirs()
+
                         FileOutputStream(outputFile).use { output ->
                             zip.copyTo(output)
                         }
@@ -229,7 +240,7 @@ class CaptionOverlayService : Service() {
     private fun initializeTranslator(
         mediaProjection: MediaProjection
     ) {
-        updateOverlay("Menyiapkan penerjemah Indonesia...")
+        updateOverlay("Mengunduh penerjemah Indonesia...")
 
         val options = TranslatorOptions.Builder()
             .setSourceLanguage(TranslateLanguage.CHINESE)
@@ -315,24 +326,26 @@ class CaptionOverlayService : Service() {
                     ) ?: -1
 
                     if (count > 0) {
+
                         if (recognizer.acceptWaveForm(buffer, count)) {
+
                             val result = recognizer.result
+
                             val text = JSONObject(result)
                                 .optString("text", "")
 
                             if (text.isNotBlank()) {
                                 handleChineseText(text)
                             }
+
                         } else {
+
                             val partial = JSONObject(
                                 recognizer.partialResult
                             ).optString("partial", "")
 
                             if (partial.isNotBlank()) {
-                                latestChinese = partial
-                                updateOverlay(
-                                    "中文: $partial\nIndonesia: ..."
-                                )
+                                handlePartialChinese(partial)
                             }
                         }
                     }
@@ -346,37 +359,138 @@ class CaptionOverlayService : Service() {
                     handleChineseText(finalText)
                 }
             }
+
         } catch (e: Exception) {
-            updateOverlay("Kesalahan pengenalan: ${e.message}")
+            if (capturing) {
+                updateOverlay("Kesalahan pengenalan: ${e.message}")
+            }
         }
     }
 
-    private fun handleChineseText(chinese: String) {
+    // Menerima teks sementara dari Vosk.
+    private fun handlePartialChinese(chinese: String) {
+
         latestChinese = chinese
-        latestIndonesian = ""
+
+        mainHandler.post {
+
+            renderCaptions()
+
+            partialTranslationRunnable?.let {
+                mainHandler.removeCallbacks(it)
+            }
+
+            val task = Runnable {
+
+                if (latestChinese == chinese) {
+                    enqueueTranslation(chinese)
+                }
+            }
+
+            partialTranslationRunnable = task
+
+            // Terjemahkan setelah jeda singkat pada teks sementara.
+            mainHandler.postDelayed(task, 300)
+        }
+    }
+
+    // Teks final langsung masuk ke penerjemah.
+    private fun handleChineseText(chinese: String) {
+
+        latestChinese = chinese
+
+        mainHandler.post {
+
+            partialTranslationRunnable?.let {
+                mainHandler.removeCallbacks(it)
+            }
+
+            partialTranslationRunnable = null
+
+            renderCaptions()
+            enqueueTranslation(chinese)
+        }
+    }
+
+    // Antrean hanya menyimpan teks terbaru.
+    private fun enqueueTranslation(chinese: String) {
+
+        if (chinese.isBlank()) return
+
+        if (chinese == translatedForChinese) return
+
+        pendingTranslation = chinese
+
+        startNextTranslation()
+    }
+
+    private fun startNextTranslation() {
+
+        if (translationInProgress) return
+
+        val text = pendingTranslation
+
+        if (text.isBlank()) return
+
+        pendingTranslation = ""
+
+        val currentTranslator = translator ?: return
+
+        translationInProgress = true
+
+        currentTranslator.translate(text)
+
+            .addOnSuccessListener { translated ->
+
+                if (text == latestChinese) {
+
+                    latestIndonesian = translated
+                    translatedForChinese = text
+
+                    renderCaptions()
+                }
+
+                translationInProgress = false
+
+                startNextTranslation()
+            }
+
+            .addOnFailureListener { error ->
+
+                if (text == latestChinese) {
+                    updateOverlay(
+                        "中文: $text\n" +
+                            "Indonesia: Gagal menerjemahkan"
+                    )
+                }
+
+                translationInProgress = false
+
+                startNextTranslation()
+            }
+    }
+
+    // Menampilkan Mandarin dan Indonesia.
+    private fun renderCaptions() {
+
+        val chinese = latestChinese
+
+        val indonesian = if (
+            chinese.isNotBlank() &&
+            translatedForChinese == chinese
+        ) {
+            latestIndonesian
+        } else {
+            "Menerjemahkan..."
+        }
 
         updateOverlay(
-            "中文: $chinese\nIndonesia: Menerjemahkan..."
+            "中文: $chinese\nIndonesia: $indonesian"
         )
-
-        translationExecutor.execute {
-            translator?.translate(chinese)
-                ?.addOnSuccessListener { translated ->
-                    latestIndonesian = translated
-
-                    updateOverlay(
-                        "中文: $chinese\nIndonesia: $translated"
-                    )
-                }
-                ?.addOnFailureListener { error ->
-                    updateOverlay(
-                        "中文: $chinese\nTerjemahan gagal: ${error.message}"
-                    )
-                }
-        }
     }
 
     private fun showOverlay(message: String) {
+
         if (captionView != null) {
             updateOverlay(message)
             return
@@ -386,37 +500,108 @@ class CaptionOverlayService : Service() {
             getSystemService(Context.WINDOW_SERVICE) as WindowManager
 
         val textView = TextView(this).apply {
+
             text = "AI LIVE CAPTION\n$message"
             textSize = 16f
+
             setTextColor(Color.WHITE)
-            setBackgroundColor(Color.argb(230, 20, 30, 45))
-            setPadding(24, 18, 24, 18)
-            gravity = Gravity.CENTER
+
+            setBackgroundColor(
+                Color.argb(230, 20, 30, 45)
+            )
+
+            setPadding(20, 16, 20, 16)
+
+            gravity = Gravity.START
+
+            maxWidth = resources.displayMetrics.widthPixels -
+                dp(32)
         }
 
         val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.TOP
-            y = 120
+
+            gravity = Gravity.TOP or Gravity.START
+            x = dp(16)
+            y = dp(120)
+        }
+
+        // Fitur menggeser overlay.
+        var startX = 0
+        var startY = 0
+        var touchX = 0f
+        var touchY = 0f
+
+        textView.setOnTouchListener { _, event ->
+
+            when (event.action) {
+
+                MotionEvent.ACTION_DOWN -> {
+
+                    startX = params.x
+                    startY = params.y
+
+                    touchX = event.rawX
+                    touchY = event.rawY
+
+                    true
+                }
+
+                MotionEvent.ACTION_MOVE -> {
+
+                    params.x = startX +
+                        (event.rawX - touchX).toInt()
+
+                    params.y = startY +
+                        (event.rawY - touchY).toInt()
+
+                    try {
+                        windowManager?.updateViewLayout(
+                            textView,
+                            params
+                        )
+                    } catch (_: Exception) {
+                    }
+
+                    true
+                }
+
+                MotionEvent.ACTION_UP -> true
+
+                else -> false
+            }
         }
 
         captionView = textView
+
         windowManager?.addView(textView, params)
     }
 
+    private fun dp(value: Int): Int {
+        return (value * resources.displayMetrics.density).toInt()
+    }
+
     private fun updateOverlay(message: String) {
+
         mainHandler.post {
             captionView?.text = "AI LIVE CAPTION\n$message"
         }
     }
 
     private fun stopCapture() {
+
         capturing = false
+
+        partialTranslationRunnable?.let {
+            mainHandler.removeCallbacks(it)
+        }
+
+        partialTranslationRunnable = null
 
         try {
             audioRecord?.stop()
@@ -425,10 +610,12 @@ class CaptionOverlayService : Service() {
 
         audioRecord?.release()
         audioRecord = null
+
         captureThread = null
     }
 
     override fun onDestroy() {
+
         stopCapture()
 
         projection?.stop()
@@ -439,8 +626,6 @@ class CaptionOverlayService : Service() {
 
         voskModel?.close()
         voskModel = null
-
-        translationExecutor.shutdown()
 
         captionView?.let {
             try {
