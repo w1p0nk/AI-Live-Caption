@@ -23,9 +23,9 @@
         </activity>
 
         <service
-            android:name=".CaptionOverlayService"
-            android:exported="false"
-            android:foregroundServiceType="specialUse">
+    android:name=".CaptionOverlayService"
+    android:exported="false"
+    android:foregroundServiceType="specialUse|mediaProjection">
 
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
